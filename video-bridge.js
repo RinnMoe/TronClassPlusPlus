@@ -21,6 +21,10 @@
   const patchedMediaPrototypes = [];
   const networkActivities = new Map();
   const activityInfoRequests = new Map();
+  const courseActivities = new Map();
+  const courseActivityRequests = new Map();
+  const activityReadStatuses = new Map();
+  const activityReadRequests = new Map();
   const pendingResumeClicks = new WeakMap();
 
   let scanTimer = null;
@@ -31,9 +35,16 @@
   let activityKey = null;
   let activityFirstSeenAt = 0;
   let activityHasSeenVideo = false;
+  let initialReadCheckedActivityId = null;
   let lastResumeClickAt = 0;
+  let userActivated = false;
+  let userActivationRequired = false;
+  let activationTip = null;
+  let lastHandledLocation = '';
 
   const ENDING_TOLERANCE_SECONDS = 0.75;
+  const UNPLAYED_SEEK_TOLERANCE_SECONDS = 0.5;
+  const ACTIVATION_TIP_DELAY_MS = 200;
   const NON_VIDEO_SKIP_DELAY_MS = 2500;
   const UNKNOWN_ACTIVITY_SKIP_DELAY_MS = 9000;
   const AUTO_NAVIGATE_COUNTDOWN_SECONDS = 5;
@@ -181,6 +192,98 @@
     } catch {}
   }
 
+  function normalizeActivityReadStatus(payload) {
+    const data = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object'
+      ? payload.data
+      : payload;
+    if (!data || typeof data !== 'object') return null;
+
+    const completeness = Number(data.completeness);
+    const end = Number(data.end);
+    const ranges = Array.isArray(data.ranges)
+      ? data.ranges
+        .map((range) => {
+          if (!Array.isArray(range) || range.length < 2) return null;
+          const start = Number(range[0]);
+          const finish = Number(range[1]);
+          if (!Number.isFinite(start) || !Number.isFinite(finish)) return null;
+          return [Math.max(0, start), Math.max(0, finish)];
+        })
+        .filter(Boolean)
+      : [];
+
+    return {
+      completeness: Number.isFinite(completeness) ? completeness : 0,
+      end: Number.isFinite(end) && end > 0 ? end : 0,
+      ranges
+    };
+  }
+
+  function isActivityReadComplete(status) {
+    return !!status && Number(status.completeness) === 100;
+  }
+
+  function getFirstUnplayedTime(status) {
+    if (!status) return null;
+    if (!status.ranges.length) return 0;
+
+    const ranges = status.ranges
+      .slice()
+      .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+    let cursor = 0;
+
+    for (const [start, finish] of ranges) {
+      if (finish <= cursor + UNPLAYED_SEEK_TOLERANCE_SECONDS) continue;
+      if (start > cursor + UNPLAYED_SEEK_TOLERANCE_SECONDS) return cursor;
+      cursor = Math.max(cursor, finish);
+    }
+
+    if (status.end > 0 && cursor < status.end - UNPLAYED_SEEK_TOLERANCE_SECONDS) {
+      return cursor;
+    }
+
+    return null;
+  }
+
+  function requestActivityReadStatus(activityId, force) {
+    if (!activityId) return Promise.resolve(null);
+    if (!force && activityReadStatuses.has(activityId)) {
+      return Promise.resolve(activityReadStatuses.get(activityId));
+    }
+    if (activityReadRequests.has(activityId)) return activityReadRequests.get(activityId);
+
+    let url;
+    try {
+      url = new URL('/api/course/activities-read/' + activityId, window.location.origin).href;
+    } catch {
+      return Promise.resolve(null);
+    }
+
+    const request = window.fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
+      body: '{}',
+      credentials: 'include',
+      cache: 'no-store'
+    })
+      .then((response) => (response && response.ok ? response.clone().json() : null))
+      .then((payload) => {
+        const status = normalizeActivityReadStatus(payload);
+        if (status) activityReadStatuses.set(activityId, status);
+        return status;
+      })
+      .catch(() => null)
+      .finally(() => {
+        activityReadRequests.delete(activityId);
+      });
+
+    activityReadRequests.set(activityId, request);
+    return request;
+  }
+
   function getNetworkActivityList(currentActivityId) {
     const activities = Array.from(networkActivities.values())
       .filter((activity) => activity.id)
@@ -301,6 +404,23 @@
     return document.readyState === 'interactive' || document.readyState === 'complete';
   }
 
+  function getActiveRenderedActivityRow() {
+    const selectors = [
+      'li.activity.active',
+      '.activity.active[ng-repeat*="activity"]',
+      '.activity.active'
+    ];
+
+    for (const doc of getAccessibleDocuments()) {
+      for (const selector of selectors) {
+        const active = doc.querySelector(selector);
+        if (active) return active;
+      }
+    }
+
+    return null;
+  }
+
   function isActivityDomReady() {
     if (!isDomReady() || !document.body) return false;
 
@@ -411,15 +531,102 @@
     return null;
   }
 
+  function isAutoplayBlockedError(error) {
+    const name = error && error.name ? String(error.name) : '';
+    const message = error && error.message ? String(error.message) : String(error || '');
+    return name === 'NotAllowedError' || /play\(\) failed because the user didn't interact/i.test(message);
+  }
+
+  function showUserActivationTip() {
+    userActivationRequired = true;
+    if (userActivated || activationTip || !document.body) return;
+
+    window.setTimeout(() => {
+      if (userActivated || activationTip || !document.body) return;
+
+      const tip = document.createElement('div');
+      tip.className = 'tronclass-plus-plus-activation-tip';
+      tip.style.cssText = [
+        'position:fixed',
+        'left:50%',
+        'top:50%',
+        'transform:translate(-50%, -50%)',
+        'z-index:2147483647',
+        'padding:12px 22px',
+        'border-radius:8px',
+        'background:#1fb6bf',
+        'color:#fff',
+        'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif',
+        'font-size:14px',
+        'box-shadow:0 8px 24px rgba(0,0,0,0.35)',
+        'cursor:pointer',
+        'user-select:none'
+      ].join(';');
+      tip.textContent = '点击页面任意处以启用自动播放';
+      tip.addEventListener('click', onUserActivate, true);
+      document.body.appendChild(tip);
+      activationTip = tip;
+    }, ACTIVATION_TIP_DELAY_MS);
+  }
+
+  function hideUserActivationTip() {
+    if (activationTip) {
+      try { activationTip.remove(); } catch {}
+      activationTip = null;
+    }
+  }
+
+  function retryPausedPlayback() {
+    try {
+      getVideos().forEach((video) => {
+        if (video.paused && !isMediaEnded(video)) resumeByUserLikeClick(video);
+      });
+      getPlayers().forEach((player) => {
+        if (isPlayerPaused(player) && !isPlayerEnded(player)) resumeByUserLikeClick(player);
+      });
+    } catch {}
+  }
+
+  function onUserActivate() {
+    if (userActivated) return;
+    userActivated = true;
+    userActivationRequired = false;
+    try { document.removeEventListener('click', onUserActivate, true); } catch {}
+    try { document.removeEventListener('keydown', onUserActivate, true); } catch {}
+    hideUserActivationTip();
+    retryPausedPlayback();
+  }
+
   function clickPlayControl(target) {
     const root = target && target.nodeType === 1
       ? getPlayerElementFromVideo(target)
       : getPlayerElementFromPlayer(target);
     const button = findPlayButton(root);
-    return !!(button && clickElement(button));
+    if (button && clickElement(button)) return true;
+
+    if (target && target.nodeType === 1 && typeof target.play === 'function') {
+      try {
+        const result = target.play();
+        if (result && typeof result.catch === 'function') {
+          result.catch((error) => {
+            if (isAutoplayBlockedError(error)) showUserActivationTip();
+          });
+        }
+        return true;
+      } catch (error) {
+        if (isAutoplayBlockedError(error)) showUserActivationTip();
+      }
+    }
+
+    return false;
   }
 
   function resumeByUserLikeClick(target) {
+    if (userActivationRequired && !userActivated) {
+      showUserActivationTip();
+      return;
+    }
+
     const now = Date.now();
     if (now - lastResumeClickAt < RESUME_CLICK_COOLDOWN_MS) return;
     lastResumeClickAt = now;
@@ -437,6 +644,98 @@
     window.setTimeout(() => {
       clickPlayControl(target);
     }, 120);
+  }
+
+  function seekMedia(target, time) {
+    if (!target || !Number.isFinite(time) || time < 0) return false;
+
+    try {
+      const currentTime = Number(target.currentTime);
+      if (!Number.isFinite(currentTime) || Math.abs(currentTime - time) > UNPLAYED_SEEK_TOLERANCE_SECONDS) {
+        target.currentTime = time;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function seekPlayer(player, time) {
+    if (!player || !Number.isFinite(time) || time < 0) return false;
+
+    try {
+      if (typeof player.currentTime === 'function') {
+        const currentTime = Number(player.currentTime());
+        if (!Number.isFinite(currentTime) || Math.abs(currentTime - time) > UNPLAYED_SEEK_TOLERANCE_SECONDS) {
+          player.currentTime(time);
+        }
+        return true;
+      }
+
+      const currentTime = Number(player.currentTime);
+      if (!Number.isFinite(currentTime) || Math.abs(currentTime - time) > UNPLAYED_SEEK_TOLERANCE_SECONDS) {
+        player.currentTime = time;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function resumeFromActivityReadStatus(status, videos, players) {
+    if (!status || isActivityReadComplete(status)) return false;
+
+    const seekTime = getFirstUnplayedTime(status);
+    if (seekTime === null) return false;
+
+    const videoTargets = videos && videos.length ? videos : getVideos();
+    const playerTargets = players && players.length ? players : getPlayers();
+    let resumed = false;
+
+    videoTargets.forEach((video) => {
+      if (seekMedia(video, seekTime)) {
+        resumeByUserLikeClick(video);
+        resumed = true;
+      }
+    });
+
+    playerTargets.forEach((player) => {
+      if (seekPlayer(player, seekTime)) {
+        resumeByUserLikeClick(player);
+        resumed = true;
+      }
+    });
+
+    return resumed;
+  }
+
+  function checkActivityReadStatus(activityId, config) {
+    if (!activityId) return Promise.resolve(false);
+
+    const optionsConfig = Object.assign({
+      force: false,
+      allowNavigate: false,
+      resumeOnIncomplete: true,
+      videos: null,
+      players: null
+    }, config || {});
+
+    return requestActivityReadStatus(activityId, optionsConfig.force).then((status) => {
+      if (!status || activityId !== extractActivityIdFromUrl(window.location.href)) return false;
+
+      if (isActivityReadComplete(status)) {
+        if (optionsConfig.allowNavigate && options.autoNavigate) {
+          startAutoNavigate(0);
+        }
+        return true;
+      }
+
+      clearAutoNavigate();
+      if (optionsConfig.resumeOnIncomplete) {
+        resumeFromActivityReadStatus(status, optionsConfig.videos, optionsConfig.players);
+      }
+      return false;
+    });
   }
 
   function patchMediaPrototype(win) {
@@ -542,13 +841,27 @@
     observedVideos.add(video);
 
     const maybeStartAutoNavigate = () => {
-      if (options.autoNavigate && isMediaEnded(video)) {
-        startAutoNavigate(0);
+      if ((options.autoNavigate || options.antiPause) && isMediaEnded(video)) {
+        checkActivityReadStatus(extractActivityIdFromUrl(window.location.href), {
+          force: true,
+          allowNavigate: options.autoNavigate,
+          resumeOnIncomplete: true,
+          videos: [video],
+          players: []
+        });
       }
     };
 
     video.addEventListener('ended', () => {
-      if (options.autoNavigate) startAutoNavigate(0);
+      if (options.autoNavigate || options.antiPause) {
+        checkActivityReadStatus(extractActivityIdFromUrl(window.location.href), {
+          force: true,
+          allowNavigate: options.autoNavigate,
+          resumeOnIncomplete: true,
+          videos: [video],
+          players: []
+        });
+      }
     }, true);
     video.addEventListener('timeupdate', maybeStartAutoNavigate, true);
     video.addEventListener('pause', () => {
@@ -563,10 +876,26 @@
     observedPlayers.add(player);
     try {
       player.on('ended', () => {
-        if (options.autoNavigate) startAutoNavigate(0);
+        if (options.autoNavigate || options.antiPause) {
+          checkActivityReadStatus(extractActivityIdFromUrl(window.location.href), {
+            force: true,
+            allowNavigate: options.autoNavigate,
+            resumeOnIncomplete: true,
+            videos: [],
+            players: [player]
+          });
+        }
       });
       player.on('timeupdate', () => {
-        if (options.autoNavigate && isPlayerEnded(player)) startAutoNavigate(0);
+        if ((options.autoNavigate || options.antiPause) && isPlayerEnded(player)) {
+          checkActivityReadStatus(extractActivityIdFromUrl(window.location.href), {
+            force: true,
+            allowNavigate: options.autoNavigate,
+            resumeOnIncomplete: true,
+            videos: [],
+            players: [player]
+          });
+        }
       });
     } catch {}
   }
@@ -612,12 +941,14 @@
       activityKey = currentActivityKey;
       activityFirstSeenAt = Date.now();
       activityHasSeenVideo = false;
+      initialReadCheckedActivityId = null;
       cancelledAutoNavigateKey = null;
     }
 
     requestCurrentActivityInfo(currentActivityId);
 
     const currentActivityKind = getCurrentActivityKind();
+    const currentActivityReadStatus = currentActivityId ? activityReadStatuses.get(currentActivityId) : null;
     updateDebugAttributes({
       ready: '1',
       activity: currentActivityId || '',
@@ -631,7 +962,8 @@
       overlay: navigateOverlay ? '1' : '0',
       autoNavigate: options.autoNavigate ? '1' : '0',
       antiPause: options.antiPause ? '1' : '0',
-      explicitNonVideo: isExplicitNonVideoText ? '1' : '0'
+      explicitNonVideo: isExplicitNonVideoText ? '1' : '0',
+      readCompleteness: currentActivityReadStatus ? currentActivityReadStatus.completeness : ''
     });
 
     if (currentActivityKind === 'video' || videos.length > 0 || rawVideoCount > 0 || players.length > 0) {
@@ -640,6 +972,21 @@
 
     videos.forEach(observeVideo);
     players.forEach(observePlayer);
+
+    if (
+      currentActivityId &&
+      (options.autoNavigate || options.antiPause) &&
+      initialReadCheckedActivityId !== currentActivityId
+    ) {
+      initialReadCheckedActivityId = currentActivityId;
+      checkActivityReadStatus(currentActivityId, {
+        force: true,
+        allowNavigate: options.autoNavigate,
+        resumeOnIncomplete: true,
+        videos,
+        players
+      });
+    }
 
     if (options.antiPause) {
       docs.forEach((doc) => {
@@ -661,7 +1008,13 @@
 
     if (options.autoNavigate) {
       if (videos.some(isMediaEnded) || players.some(isPlayerEnded)) {
-        startAutoNavigate(0);
+        checkActivityReadStatus(currentActivityId, {
+          force: true,
+          allowNavigate: true,
+          resumeOnIncomplete: true,
+          videos,
+          players
+        });
       } else if (videos.length || rawVideoCount || players.length) {
         cancelledAutoNavigateKey = null;
       } else if (
@@ -735,192 +1088,11 @@
     return null;
   }
 
-  function extractActivityIdFromSignal(signal) {
-    if (!signal) return null;
-
-    return extractActivityIdFromUrl(signal) || (() => {
-      const value = String(signal);
-      const patterns = [
-        /activity[_-]?id['"]?\s*[:=]\s*['"]?(\d+)/i,
-        /(?:change|open|select|goto|goTo|load)Activity\s*\(\s*['"]?(\d+)/,
-        /activities?['"]?\s*[,:\]]\s*['"]?(\d+)/i
-      ];
-
-      for (const pattern of patterns) {
-        const match = value.match(pattern);
-        if (match) return match[1];
-      }
-
-      return null;
-    })();
-  }
-
-  function getElementActivitySignal(el) {
-    const attrs = [
-      'href',
-      'ng-href',
-      'data-href',
-      'data-url',
-      'to',
-      'ui-sref',
-      'ng-click',
-      '@click',
-      'v-on:click',
-      'onclick',
-      'data-action',
-      'data-activity-id',
-      'activity-id',
-      'data-id',
-      'id',
-      'class'
-    ];
-
-    return attrs
-      .map((name) => el.getAttribute(name))
-      .filter(Boolean)
-      .join(' ');
-  }
-
-  function getElementActivityContextSignal(el) {
-    const parts = [];
-    let node = el;
-
-    while (node && node.nodeType === 1 && node !== node.ownerDocument.body) {
-      parts.push(
-        node.id,
-        typeof node.className === 'string' ? node.className : '',
-        node.getAttribute('role'),
-        node.getAttribute('aria-label'),
-        node.getAttribute('ng-repeat'),
-        node.getAttribute('data-type'),
-        node.getAttribute('activity-type')
-      );
-      node = node.parentElement;
-    }
-
-    return parts.filter(Boolean).join(' ');
-  }
-
-  function hasActivityIdContext(el) {
-    if (!el) return false;
-
-    const signal = [
-      getElementActivitySignal(el),
-      getElementActivityContextSignal(el)
-    ].filter(Boolean).join(' ');
-
-    return /activity|activities|learning-activity/i.test(signal);
-  }
-
-  function getActivityIdFromElement(el) {
-    if (!el) return null;
-
-    const activityIdAttrs = [
-      'data-activity-id',
-      'activity-id'
-    ];
-    for (const name of activityIdAttrs) {
-      const id = normalizeActivityId(el.getAttribute && el.getAttribute(name));
-      if (id) return id;
-    }
-
-    const genericId = normalizeActivityId(el.getAttribute && el.getAttribute('data-id'));
-    if (genericId && hasActivityIdContext(el)) return genericId;
-
-    const ownId = extractActivityIdFromSignal(getElementActivitySignal(el));
-    if (ownId) return ownId;
-
-    try {
-      const descendants = Array.from(el.querySelectorAll([
-        'a[href]',
-        '[ng-href]',
-        '[data-href]',
-        '[data-url]',
-        '[to]',
-        '[ui-sref]',
-        '[ng-click]',
-        '[onclick]',
-        '[data-action]',
-        '[data-activity-id]',
-        '[activity-id]',
-        '[data-id]'
-      ].join(',')));
-      for (const node of descendants) {
-        for (const name of activityIdAttrs) {
-          const id = normalizeActivityId(node.getAttribute && node.getAttribute(name));
-          if (id) return id;
-        }
-        const nestedGenericId = normalizeActivityId(node.getAttribute && node.getAttribute('data-id'));
-        if (nestedGenericId && hasActivityIdContext(node)) return nestedGenericId;
-        const id = extractActivityIdFromSignal(getElementActivitySignal(node));
-        if (id) return id;
-      }
-    } catch {}
-
-    return null;
-  }
-
-  function getElementDeepSignal(el) {
-    if (!el) return '';
-
-    const parts = [
-      el.textContent,
-      el.id,
-      typeof el.className === 'string' ? el.className : ''
-    ];
-
-    const attrs = [
-      'title',
-      'aria-label',
-      'data-original-title',
-      'ng-controller',
-      'ng-repeat',
-      'activity-type',
-      'data-type',
-      'type'
-    ];
-
-    [el, ...Array.from(el.querySelectorAll('*'))].forEach((node) => {
-      attrs.forEach((name) => {
-        const value = node.getAttribute && node.getAttribute(name);
-        if (value) parts.push(value);
-      });
-      if (typeof node.className === 'string') parts.push(node.className);
-    });
-
-    return parts.filter(Boolean).join(' ');
-  }
-
-  function isVideoActivityElement(el) {
-    const signal = getElementDeepSignal(el);
-
-    if (/音视频|视频|录播|微课|online_video|video|lesson|slide/i.test(signal)) {
-      return true;
-    }
-
-    if (/参考资料|课件|作业|测试|讨论|问卷|material|homework|exam|forum|questionnaire/i.test(signal)) {
-      return false;
-    }
-
-    return false;
-  }
-
   function isVideoActivity(activity) {
     if (!activity) return false;
 
     const type = String(activity.type || '').toLowerCase();
-    if (type) return type === 'online_video' || type === 'video';
-
-    const signal = [
-      activity.title,
-      activity.url
-    ].filter(Boolean).join(' ');
-
-    if (/online[_-]?video|video|音视频|视频|录播|微课/i.test(signal)) {
-      return true;
-    }
-
-    return false;
+    return type === 'online_video';
   }
 
   function getCourseIdFromUrl(rawUrl) {
@@ -931,6 +1103,120 @@
     } catch {
       return null;
     }
+  }
+
+  function extractCourseActivityList(payload) {
+    if (Array.isArray(payload)) return payload;
+    if (!payload || typeof payload !== 'object') return [];
+    if (Array.isArray(payload.data)) return payload.data;
+    if (payload.data && typeof payload.data === 'object' && Array.isArray(payload.data.activities)) {
+      return payload.data.activities;
+    }
+    if (Array.isArray(payload.activities)) return payload.activities;
+    return [];
+  }
+
+  function normalizeCourseActivityList(payload) {
+    return extractCourseActivityList(payload)
+      .map(normalizeActivity)
+      .filter(isVideoActivity);
+  }
+
+  function logNextCourseActivity(courseId, activities) {
+    const currentActivityId = extractActivityIdFromUrl(window.location.href);
+    if (!courseId || !currentActivityId || !activities || !activities.length) return;
+
+    const currentIndex = activities.findIndex((activity) => activity.id === currentActivityId);
+    if (currentIndex < 0) return;
+
+    const nextActivity = activities[currentIndex + 1];
+    if (!nextActivity) return;
+
+    try {
+      console.log('[TronClass++] 下一个将跳转的activity:', nextActivity.title || nextActivity.id, nextActivity);
+    } catch {}
+  }
+
+  function requestCourseActivities(courseId) {
+    if (!courseId) return Promise.resolve([]);
+    if (courseActivities.has(courseId)) return Promise.resolve(courseActivities.get(courseId));
+    if (courseActivityRequests.has(courseId)) return courseActivityRequests.get(courseId);
+
+    let url;
+    try {
+      url = new URL('/api/courses/' + courseId + '/activities?sub_course_id=0', window.location.origin).href;
+    } catch {
+      return Promise.resolve([]);
+    }
+
+    const request = window.fetch(url, {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest'
+      }
+    })
+      .then((response) => (response && response.ok ? response.clone().json() : null))
+      .then((payload) => {
+        const activities = normalizeCourseActivityList(payload);
+        courseActivities.set(courseId, activities);
+        logNextCourseActivity(courseId, activities);
+        return activities;
+      })
+      .catch(() => [])
+      .finally(() => {
+        courseActivityRequests.delete(courseId);
+      });
+
+    courseActivityRequests.set(courseId, request);
+    return request;
+  }
+
+  function refreshCourseActivityContext() {
+    const courseId = getCourseIdFromUrl(window.location.href);
+    if (!courseId) return;
+
+    const activities = courseActivities.get(courseId);
+    if (activities) {
+      logNextCourseActivity(courseId, activities);
+      return;
+    }
+
+    requestCourseActivities(courseId);
+  }
+
+  function handleLocationChanged() {
+    window.setTimeout(() => {
+      if (lastHandledLocation === window.location.href) return;
+      lastHandledLocation = window.location.href;
+      refreshCourseActivityContext();
+      scanPlayersAndVideos();
+    }, 0);
+  }
+
+  function installLocationChangeWatcher() {
+    if (window.__tronclassPlusPlusLocationWatcher) return;
+    window.__tronclassPlusPlusLocationWatcher = true;
+
+    try {
+      const originalPushState = history.pushState;
+      const originalReplaceState = history.replaceState;
+
+      history.pushState = function(...args) {
+        const result = originalPushState.apply(this, args);
+        handleLocationChanged();
+        return result;
+      };
+
+      history.replaceState = function(...args) {
+        const result = originalReplaceState.apply(this, args);
+        handleLocationChanged();
+        return result;
+      };
+    } catch {}
+
+    try { window.addEventListener('hashchange', handleLocationChanged); } catch {}
+    try { window.addEventListener('popstate', handleLocationChanged); } catch {}
   }
 
   function isSafeActivityTarget(rawUrl, activityId) {
@@ -954,151 +1240,27 @@
     }
   }
 
-  function getActivityHref(el, activityId) {
-    const rawHref = el.getAttribute('href') ||
-      el.getAttribute('ng-href') ||
-      el.getAttribute('data-href') ||
-      el.getAttribute('data-url') ||
-      el.getAttribute('to');
-
-    if (!rawHref || /^javascript:/i.test(rawHref)) return null;
-
-    const hrefId = extractActivityIdFromUrl(rawHref);
-    if (hrefId !== activityId) return null;
-
-    try {
-      const href = new URL(rawHref, el.ownerDocument.defaultView.location.href).href;
-      return isSafeActivityTarget(href, activityId) ? href : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function getActivityListCandidates(doc) {
-    const selectors = [
-      'a[href]',
-      '[ng-href]',
-      '[data-href]',
-      '[data-url]',
-      '[to]',
-      '[ui-sref]',
-      '[ng-click]',
-      '[onclick]',
-      '[data-action]',
-      '[data-activity-id]',
-      '[activity-id]',
-      '[data-id]'
-    ].join(',');
-
-    return Array.from(doc.querySelectorAll(selectors))
-      .map((el, index) => {
-        const id = getActivityIdFromElement(el);
-        if (!id) return null;
-
-        return {
-          el,
-          id,
-          href: getActivityHref(el, id),
-          visible: isVisible(el),
-          index
-        };
-      })
-      .filter(Boolean);
-  }
-
-  function getActivityContainerScore(el) {
-    let score = 0;
-    let node = el;
-
-    while (node && node.nodeType === 1 && node !== node.ownerDocument.body) {
-      const signal = [
-        node.id,
-        typeof node.className === 'string' ? node.className : '',
-        node.getAttribute('role'),
-        node.getAttribute('aria-label')
-      ].filter(Boolean).join(' ');
-
-      if (/activity|activities|chapter|lesson|section|unit|catalog|course|outline|sidebar|menu|list|tree|nav|目录|章|节|课/i.test(signal)) {
-        score += 2;
-      }
-
-      node = node.parentElement;
-    }
-
-    return score;
-  }
-
-  function filterActivitiesByContainer(activities) {
-    const maxContainerScore = activities.reduce((max, activity) => Math.max(max, activity.containerScore || 0), 0);
-
-    return maxContainerScore > 0
-      ? activities.filter((activity) => activity.containerScore === maxContainerScore)
-      : activities;
-  }
-
-  function compareActivityCandidate(left, right) {
-    if (!left) return right;
-    if (!right) return left;
-
-    const leftScore = left.containerScore || 0;
-    const rightScore = right.containerScore || 0;
-    if (left.visible !== right.visible) return right.visible ? right : left;
-    if (leftScore !== rightScore) return rightScore > leftScore ? right : left;
-    if (!!left.href !== !!right.href) return right.href ? right : left;
-    return left.order <= right.order ? left : right;
-  }
-
-  function getOrderedActivities(currentActivityId) {
-    const byId = new Map();
-    const visible = [];
-    const hidden = [];
-    let order = 0;
-
-    getAccessibleDocuments().forEach((doc) => {
-      const candidates = getActivityListCandidates(doc);
-      candidates.forEach((activity) => {
-        activity.containerScore = getActivityContainerScore(activity.el);
-        activity.order = order++;
-        byId.set(activity.id, compareActivityCandidate(byId.get(activity.id), activity));
-      });
-    });
-
-    Array.from(byId.values())
-      .sort((left, right) => left.order - right.order)
-      .forEach((activity) => {
-        (activity.visible ? visible : hidden).push(activity);
-      });
-
-    const visibleOrdered = filterActivitiesByContainer(visible);
-    if (visibleOrdered.length >= 2 && (!currentActivityId || visibleOrdered.some((activity) => activity.id === currentActivityId))) {
-      return visibleOrdered;
-    }
-
-    return filterActivitiesByContainer(visible.concat(hidden));
-  }
-
   function getNavigationDebugState() {
     const currentActivityId = extractActivityIdFromUrl(window.location.href);
-    const activities = getOrderedActivities(currentActivityId).map((activity, index) => ({
+    const courseId = getCourseIdFromUrl(window.location.href);
+    const activities = (courseActivities.get(courseId) || []).map((activity, index) => ({
       index,
       id: activity.id,
-      href: activity.href,
-      visible: activity.visible,
-      containerScore: activity.containerScore || 0,
-      text: activity.el ? (activity.el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+      type: activity.type,
+      title: activity.title,
+      url: activity.url
     }));
     const currentIndex = activities.findIndex((activity) => activity.id === currentActivityId);
-    const nextActivity = currentIndex >= 0 ? activities[currentIndex + 1] : null;
-    const activeRow = getActiveRenderedActivityRow();
-    const nextRenderedAny = getNextActivityElementFromRenderedList();
+    const nextActivity = currentIndex >= 0
+      ? activities[currentIndex + 1]
+      : null;
 
     return {
       href: window.location.href,
+      courseId,
       currentActivityId,
       currentIndex,
       nextActivity: nextActivity || null,
-      activeRenderedActivity: serializeActivityRow(activeRow),
-      nextRenderedActivity: serializeActivityRow(nextRenderedAny),
       activityCount: activities.length,
       activities
     };
@@ -1132,30 +1294,6 @@
 
     window.location.assign(nextUrl);
     return true;
-  }
-
-  function navigateToNextActivityFromNetworkList() {
-    harvestKnownGlobals();
-
-    const currentActivityId = extractActivityIdFromUrl(window.location.href);
-    if (!currentActivityId) return false;
-
-    const activities = getNetworkActivityList(currentActivityId);
-    const currentIndex = activities.findIndex((activity) => activity.id === currentActivityId);
-    if (currentIndex < 0) return false;
-
-    const nextActivity = activities[currentIndex + 1];
-    if (!nextActivity) return false;
-
-    return navigateToActivity(nextActivity.id, nextActivity.url);
-  }
-
-  function navigateToRenderedActivity(row) {
-    const activityId = getActivityIdFromElement(row);
-    if (!activityId) return false;
-
-    const href = getActivityHref(row, activityId);
-    return navigateToActivity(activityId, href);
   }
 
   function clickElement(el) {
@@ -1199,66 +1337,20 @@
     }
   }
 
-  function serializeActivityRow(row) {
-    if (!row) return null;
-
-    return {
-      text: (row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
-      className: typeof row.className === 'string' ? row.className : '',
-      isVideo: isVideoActivityElement(row)
-    };
-  }
-
-  function getActiveRenderedActivityRow() {
-    const selectors = [
-      'li.activity.active',
-      '.activity.active[ng-repeat*="activity"]',
-      '.activity.active'
-    ];
-
-    for (const doc of getAccessibleDocuments()) {
-      for (const selector of selectors) {
-        const active = doc.querySelector(selector);
-        if (active) return active;
-      }
-    }
-
-    return null;
-  }
-
-  function getNextActivityElementFromRenderedList() {
-    for (const doc of getAccessibleDocuments()) {
-      const active = getActiveRenderedActivityRow();
-      if (!active || active.ownerDocument !== doc) continue;
-
-      const rows = Array.from(doc.querySelectorAll('li.activity, .activity[ng-repeat*="activity"]'))
-        .filter((row) => (row.textContent || '').trim());
-      const index = rows.indexOf(active);
-
-      if (index >= 0) {
-        const next = rows[index + 1];
-        if (next) return next;
-      }
-    }
-
-    return null;
-  }
-
   function navigateToNextActivityFromList() {
-    const nextElement = getNextActivityElementFromRenderedList();
-    if (nextElement && navigateToRenderedActivity(nextElement)) return true;
-
-    if (navigateToNextActivityFromNetworkList()) return true;
-
+    const courseId = getCourseIdFromUrl(window.location.href);
     const currentActivityId = extractActivityIdFromUrl(window.location.href);
-    if (!currentActivityId) return false;
+    if (!courseId || !currentActivityId) return Promise.resolve(false);
 
-    const activities = getOrderedActivities(currentActivityId);
-    const currentIndex = activities.findIndex((activity) => activity.id === currentActivityId);
-    if (currentIndex < 0 || currentIndex >= activities.length - 1) return false;
+    return requestCourseActivities(courseId).then((activities) => {
+      const currentIndex = activities.findIndex((activity) => activity.id === currentActivityId);
+      if (currentIndex < 0) return false;
 
-    const nextActivity = activities[currentIndex + 1];
-    return navigateToActivity(nextActivity.id, nextActivity.href);
+      const nextActivity = activities[currentIndex + 1];
+      if (!nextActivity) return false;
+
+      return navigateToActivity(nextActivity.id, nextActivity.url);
+    });
   }
 
   function clearAutoNavigate() {
@@ -1344,9 +1436,15 @@
         remaining -= 1;
         if (remaining <= 0) {
           clearAutoNavigate();
-          if (!navigateToNextActivityFromList()) {
-            cancelledAutoNavigateKey = getAutoNavigateKey();
-          }
+          navigateToNextActivityFromList()
+            .then((navigated) => {
+              if (!navigated) {
+                cancelledAutoNavigateKey = getAutoNavigateKey();
+              }
+            })
+            .catch(() => {
+              cancelledAutoNavigateKey = getAutoNavigateKey();
+            });
           return;
         }
         text.textContent = getAutoNavigateMessage(config, remaining);
@@ -1416,7 +1514,9 @@
               if (!/course|activ|module|syllabus|score/i.test(url)) return;
               const contentType = this.getResponseHeader && this.getResponseHeader('content-type');
               if (contentType && !/json/i.test(contentType)) return;
-              captureActivityPayload(JSON.parse(this.responseText));
+              const responseText = this.responseText;
+              if (!responseText || !String(responseText).trim()) return;
+              try { captureActivityPayload(JSON.parse(responseText)); } catch {}
             }, { once: true });
           } catch {}
           return originalSend.apply(this, args);
@@ -1466,11 +1566,27 @@
     scan: getState
   };
 
+  try {
+    document.addEventListener('click', onUserActivate, true);
+    document.addEventListener('keydown', onUserActivate, true);
+    window.addEventListener('unhandledrejection', (event) => {
+      if (isAutoplayBlockedError(event.reason)) {
+        showUserActivationTip();
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+      }
+    });
+  } catch {}
+
+  installLocationChangeWatcher();
   installActivityNetworkCapture();
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', scanPlayersAndVideos, { once: true });
+    document.addEventListener('DOMContentLoaded', () => {
+      refreshCourseActivityContext();
+      scanPlayersAndVideos();
+    }, { once: true });
   } else {
+    refreshCourseActivityContext();
     scanPlayersAndVideos();
   }
 })();
