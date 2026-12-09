@@ -289,6 +289,8 @@
         chrome.runtime.sendMessage({
           type: 'DOWNLOAD_FILE',
           fileId: file.id,
+          uploadId: file.uploadId,
+          activityId: file.activityId,
           fileName: file.name,
           baseUrl: currentOrigin
         });
@@ -306,6 +308,8 @@
         chrome.runtime.sendMessage({
           type: 'DOWNLOAD_FILE',
           fileId: currentFiles[i].id,
+          uploadId: currentFiles[i].uploadId,
+          activityId: currentFiles[i].activityId,
           fileName: currentFiles[i].name,
           baseUrl: currentOrigin
         });

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TronClass++",
-  "version": "2.0.0",
+  "version": "2.0.2",
   "description": "TronClass 功能增强插件，支持课件下载和视频播放辅助。",
   "permissions": [
     "downloads",

@@ -193,6 +193,8 @@
     const files = Array.isArray(references)
       ? references.map((ref) => ({
           id: ref.id || ref.reference_id,
+          uploadId: ref.upload_id || ref.upload?.id,
+          activityId: activityId || currentActivityId,
           name: ref.name || ref.reference_name || ref.title || 'Unnamed file',
           size: ref.upload && ref.upload.size ? ref.upload.size : 0
         }))
