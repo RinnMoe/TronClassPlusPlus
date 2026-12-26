@@ -413,6 +413,7 @@ button.icon-btn:active {
 }
 
 .footer {
+  gap: 10px;
   flex-shrink: 0;
   padding: 12px;
   background: var(--panel);

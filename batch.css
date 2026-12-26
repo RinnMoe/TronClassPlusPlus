@@ -1,0 +1,51 @@
+[hidden] { display: none !important; }
+
+body {
+  width: auto;
+  max-height: none;
+  overflow: auto;
+  font-size: 14px;
+  --primary: #007e8c;
+  --primary-hover: #006874;
+  --danger: #aa3b25;
+  --muted: #53676d;
+}
+
+header { padding-inline: max(16px, calc((100% - 900px) / 2)); gap: 20px; }
+#course { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main { max-width: 932px; padding: 28px 16px 64px; margin: auto; }
+h1 { font-size: 24px; margin-bottom: 12px; }
+#notice, #hint { line-height: 1.6; color: var(--muted); margin: 8px 0; }
+#toolbar { position: sticky; top: 0; background: var(--bg); padding: 12px 0; z-index: 1; }
+#selection, #task, label, .row, .group { display: flex; align-items: center; gap: 10px; }
+#selection, #task { flex-wrap: wrap; }
+#count, #summary { margin-right: auto; }
+#count, .size { color: var(--muted); }
+#summary { font-weight: 600; }
+progress { width: 100%; height: 10px; }
+input, progress { accent-color: var(--primary); }
+input { width: 17px; height: 17px; flex: none; }
+label, input, select { cursor: pointer; }
+label { min-height: 32px; overflow-wrap: anywhere; }
+.btn, select { width: auto; height: 38px; }
+select { border: 1px solid #9bbcc1; border-radius: 7px; padding: 0 10px; background: white; color: inherit; font: inherit; }
+.chapter { background: white; border: 1px solid var(--line); border-radius: 8px; margin: 8px 0 18px; }
+.group { padding: 7px 16px; font-weight: 650; overflow-wrap: anywhere; }
+.chapter > .group { background: var(--primary-soft); border-radius: 8px 8px 0 0; font-size: 16px; }
+.activity > .group { background: var(--panel-alt); padding-left: 38px; }
+.row { padding: 8px 16px 8px 60px; border-top: 1px solid var(--line); }
+.row:hover { background: var(--bg); }
+.row label { flex: 1; min-width: 0; }
+.size { font-size: 13px; }
+.result { font-weight: 600; }
+.result[data-state="done"] { color: var(--success); }
+.result[data-state="failed"] { color: var(--danger); }
+.retry { background: var(--primary-soft); padding: 6px 12px; border-radius: 6px; color: var(--primary-hover); }
+@media (max-width: 600px) {
+  #count { width: calc(100% - 70px); }
+  #mode, #start { flex: 1; }
+  #summary { width: 100%; }
+  .activity > .group { padding-left: 22px; }
+  .row { padding-left: 30px; flex-wrap: wrap; }
+  .row label { flex-basis: 100%; }
+}

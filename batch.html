@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>批量下载课件 · TronClass++</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="batch.css">
+</head>
+<body>
+  <header><strong>TronClass++</strong><span id="course"></span></header>
+  <main>
+    <h1>批量下载课件</h1>
+    <div id="notice" role="status">正在读取课程…</div>
+    <button id="reload" class="btn btn-secondary" hidden>重新加载</button>
+    <section id="toolbar" hidden>
+      <div id="selection">
+        <label><input type="checkbox" id="all">全选</label>
+        <span id="count"></span>
+        <select id="mode" aria-label="下载方式">
+          <option value="files">逐个下载</option>
+          <option value="zip">打包为 ZIP</option>
+        </select>
+        <button id="start" class="btn btn-primary" disabled>开始下载</button>
+      </div>
+      <div id="task" hidden>
+        <div id="summary" role="status"></div>
+        <button id="save" class="btn btn-primary" hidden>保存 ZIP</button>
+        <button id="reset" class="btn btn-secondary" hidden>重新选择</button>
+        <button id="cancel" class="btn btn-secondary">取消任务</button>
+        <progress id="progress" aria-label="处理进度"></progress>
+      </div>
+      <p id="hint" hidden></p>
+    </section>
+    <div id="chapters"></div>
+  </main>
+  <script src="course.js"></script>
+  <script src="download.js"></script>
+  <script src="zip.js"></script>
+  <script src="batch-download.js"></script>
+  <script src="batch.js"></script>
+</body>
+</html>

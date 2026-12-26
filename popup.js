@@ -5,6 +5,7 @@
   const status = $('#dl-status');
   const list = $('#dl-list');
   const dlAllBtn = $('#dl-all');
+  const courseBtn = $('#course-download');
   const githubBtn = $('#github');
   const currentVersionLabel = $('#current-version');
   const updateStatus = $('#update-status');
@@ -199,22 +200,10 @@
     return updateCheckRequest;
   }
 
-  function formatFileSize(bytes) {
-    if (!bytes || bytes === 0) return '未知大小';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    let size = bytes;
-    let unitIndex = 0;
-    while (size >= 1024 && unitIndex < units.length - 1) {
-      size /= 1024;
-      unitIndex++;
-    }
-    return size.toFixed(unitIndex === 0 ? 0 : 2) + ' ' + units[unitIndex];
-  }
-
   function updateFooter() {
-    const showDownloadFooter = currentView === 'downloads' && currentFiles.length > 1;
-    footer.style.display = showDownloadFooter ? 'block' : 'none';
-    dlAllBtn.style.display = showDownloadFooter ? 'block' : 'none';
+    const visible = currentView === 'downloads' && (currentFiles.length > 1 || !courseBtn.hidden);
+    footer.style.display = visible ? 'flex' : 'none';
+    dlAllBtn.style.display = currentFiles.length > 1 ? 'block' : 'none';
   }
 
   function setActiveView(view) {
@@ -338,6 +327,8 @@
   }
 
   async function loadFiles() {
+    courseBtn.hidden = true;
+    $('.empty-state .hint').hidden = false;
     emptyState.style.display = 'none';
     status.style.display = 'block';
     list.style.display = 'block';
@@ -361,6 +352,20 @@
     try {
       const url = new URL(tab.url);
       currentOrigin = url.origin;
+      const course = courseLocation(url);
+      if (course) {
+        const page = new URL(chrome.runtime.getURL('batch.html'));
+        page.hash = `${course.origin}/course/${course.course}`;
+        courseBtn.hidden = false;
+        courseBtn.onclick = () => chrome.tabs.create({ url: page.href });
+        updateFooter();
+        if (!url.pathname.startsWith(`/course/${course.course}/learning-activity`)) {
+          renderFiles([]);
+          emptyMessage.textContent = '打开批量下载，按章节或活动选择课件';
+          $('.empty-state .hint').hidden = true;
+          return;
+        }
+      }
     } catch {
       currentOrigin = null;
     }

@@ -1,4 +1,5 @@
 // Background Service Worker
+importScripts('download.js');
 const LOG_PREFIX = '[TronClass++]';
 
 console.log(`${LOG_PREFIX} Service worker started`);
@@ -38,37 +39,8 @@ async function downloadFile(fileId, fileName, baseUrl, uploadId, activityId) {
   }
 
   try {
-    let downloadUrl;
-    if (/^\d+$/.test(String(uploadId)) && /^\d+$/.test(String(activityId))) {
-      const originalUrl = new URL(`/api/uploads/${uploadId}/blob`, baseUrl);
-      originalUrl.searchParams.set('preview', 'true');
-      originalUrl.searchParams.set('refer_type', 'learning_activity');
-      originalUrl.searchParams.set('refer_id', activityId);
-      try {
-        // 先解析原件重定向，不把整个文件读入内存。
-        const response = await fetch(originalUrl.href, { credentials: 'include' });
-        const contentType = response.headers.get('content-type') || '';
-        await response.body?.cancel();
-        if (!response.ok || /text\/html|application\/json/i.test(contentType)) {
-          throw new Error('无法获取原文件');
-        }
-        downloadUrl = response.url || originalUrl.href;
-      } catch {
-        // 原件获取失败时，继续使用原有文档预览链路。
-      }
-    }
-    if (!downloadUrl) {
-      const apiUrl = `${baseUrl}/api/uploads/reference/document/${fileId}/url?preview=true`;
-      const response = await fetch(apiUrl, { credentials: 'include' });
-      if (!response.ok) {
-        throw new Error(`无法获取下载链接（HTTP ${response.status}）`);
-      }
-      const data = await response.json();
-      if (data.status !== 'ready' || !data.url) {
-        throw new Error('无法获取下载链接');
-      }
-      downloadUrl = data.url;
-    }
+    const { url: downloadUrl, response } = await resolveDocument(baseUrl, { id: fileId, uploadId, activityId });
+    await response?.body?.cancel();
 
     await new Promise((resolve, reject) => {
       chrome.downloads.download({

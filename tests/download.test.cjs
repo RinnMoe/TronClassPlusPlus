@@ -23,7 +23,10 @@ function background(response, downloadError) {
     onMessage: { addListener(value) { listener = value; } },
     lastError: undefined
   };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'background.js'), 'utf8'), {
+  const context = vm.createContext({
+    importScripts(filename) {
+      vm.runInContext(fs.readFileSync(path.join(root, filename), 'utf8'), context);
+    },
     URL,
     console: { log() {}, error() {} },
     fetch: async (url, options) => {
@@ -44,6 +47,7 @@ function background(response, downloadError) {
       }
     }
   });
+  vm.runInContext(fs.readFileSync(path.join(root, 'background.js'), 'utf8'), context);
   return {
     requests,
     downloads,
