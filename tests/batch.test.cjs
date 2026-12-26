@@ -34,14 +34,14 @@ test('groups course uploads in module order and distinguishes upload IDs from re
         { id: 10, reference_id: 90, name: 'same.pdf', size: 256 },
         { id: 10, reference_id: 90, name: 'same.pdf' },
         { id: 11, name: 'same.pdf' },
-        { id: 12, name: 'excluded.pdf', allow_download: false }
+        { id: 12, name: 'lecture.pdf', allow_download: false }
       ] },
-      { id: 42, type: 'courseware', title: 'second', module_id: '2' },
+      { id: 42, type: 'courseware', title: 'second', module_id: '2', allow_download: false },
       { id: 43, type: 'courseware', title: 'third', module_id: 2 },
       { id: 44, type: 'video', uploads: [{ id: 17 }] }
     ] } });
     if (pathname === '/api/activities/42/upload_references') {
-      return Response.json({ referances: [{ id: 91, upload: { id: 19, name: 'test.pdf', size: 123 } }] });
+      return Response.json({ referances: [{ id: 91, upload: { id: 19, name: 'test.pdf', size: 123, allow_download: false } }] });
     }
     return new Response('', { status: 403 });
   });
@@ -51,7 +51,8 @@ test('groups course uploads in module order and distinguishes upload IDs from re
   assert.deepEqual({ ...chapters[0].activities[0].files[0] },
     { id: 91, uploadId: 19, name: 'test.pdf', size: 123, activityId: 42 });
   const files = chapters[1].activities[0].files;
-  assert.equal(files.length, 2);
+  assert.equal(files.length, 3);
+  assert.equal(files[2].uploadId, 12);
   assert.equal(files[0].id, 90);
   assert.equal(files[0].uploadId, 10);
   assert.equal(files[1].id, undefined);

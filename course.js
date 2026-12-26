@@ -29,7 +29,7 @@ async function readList(url, keys) {
 function normalizeFiles(activity, rows, references) {
   const files = new Map();
   for (const row of rows) {
-    if (!row || row.allow_download === false || row.upload?.allow_download === false) continue;
+    if (!row) continue;
     // 课程 uploads 的 id 是文件 ID，活动 upload_references 的 id 是引用 ID。
     const uploadId = row.upload_id || row.upload?.id || (!references && row.id);
     const id = row.reference_id || row.upload_reference_id || (references && row.id);
@@ -63,7 +63,7 @@ async function loadCourse({ origin, course }) {
 
   let missing = 0;
   for (const activity of activities) {
-    if (!/^\d+$/.test(activity?.id) || activity.allow_download === false) continue;
+    if (!/^\d+$/.test(activity?.id)) continue;
     if (activity.type && activity.type !== 'courseware') continue;
     let rows = activity.uploads;
     const references = !Array.isArray(rows);
