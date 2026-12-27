@@ -64,16 +64,15 @@ async function loadCourse({ origin, course }) {
   let missing = 0;
   for (const activity of activities) {
     if (!/^\d+$/.test(activity?.id)) continue;
-    if (activity.type && activity.type !== 'courseware') continue;
+    if (activity.type === 'video' || activity.type === 'online_video') continue;
     let rows = activity.uploads;
     const references = !Array.isArray(rows);
     if (references) {
-      if (activity.type !== 'courseware') continue;
       try {
         rows = await readList(origin + '/api/activities/' + activity.id + '/upload_references',
           ['references', 'referances', 'value']);
       } catch {
-        missing++;
+        if (!activity.type || activity.type === 'courseware') missing++;
         continue;
       }
     }

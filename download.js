@@ -27,8 +27,14 @@ async function resolveDocument(baseUrl, { id, uploadId, activityId }, signal) {
   const response = await fetch(apiUrl, { credentials: 'include', signal });
   if (!response.ok) throw new Error('无法获取下载链接（HTTP ' + response.status + '）');
   const data = await response.json();
-  if (data.status !== 'ready' || !/^https?:\/\//i.test(data.url)) {
+  let previewUrl;
+  try {
+    previewUrl = typeof data.url === 'string' && data.url ? new URL(data.url, baseUrl) : null;
+  } catch {
+    previewUrl = null;
+  }
+  if (data.status !== 'ready' || !previewUrl || !/^https?:$/.test(previewUrl.protocol)) {
     throw new Error('无法获取下载链接');
   }
-  return { url: data.url };
+  return { url: previewUrl.href };
 }

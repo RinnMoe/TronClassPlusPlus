@@ -98,8 +98,29 @@ test('missing upload metadata keeps the legacy preview path', async () => {
   }
 });
 
+test('relative and protocol-relative preview URLs resolve against baseUrl', async () => {
+  const cases = [
+    ['/api/uploads/preview.pdf', `${origin}/api/uploads/preview.pdf`],
+    ['//files.example/preview.pdf', 'https://files.example/preview.pdf']
+  ];
+  for (const [rawUrl, expected] of cases) {
+    const app = background([
+      new Response('', { status: 404 }),
+      new Response(JSON.stringify({ status: 'ready', url: rawUrl }))
+    ]);
+    assert.equal((await app.send()).success, true);
+    assert.equal(app.downloads[0].url, expected);
+  }
+});
+
 test('failed or malformed preview responses remain errors', async () => {
-  for (const response of [new Response('', { status: 403 }), new Response('<html>login</html>'), new Response('{"status":"failed"}'), new Response('{"status":"ready"}')]) {
+  for (const response of [
+    new Response('', { status: 403 }),
+    new Response('<html>login</html>'),
+    new Response('{"status":"failed"}'),
+    new Response('{"status":"ready"}'),
+    new Response('{"status":"ready","url":"javascript:alert(1)"}')
+  ]) {
     const app = background([new Response('', { status: 404 }), response]);
     assert.equal((await app.send()).success, false);
     assert.equal(app.downloads.length, 0);

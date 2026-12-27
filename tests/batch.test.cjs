@@ -65,6 +65,27 @@ test('unavailable module titles do not hide files, login HTML is not an empty co
   await assert.rejects(batch(async () => new Response('<html>login</html>')).loadCourse(course));
 });
 
+test('non-courseware non-video activities and typeless activities without uploads are checked', async () => {
+  const app = batch(async url => {
+    const pathname = new URL(url).pathname;
+    if (pathname.endsWith('/modules')) return Response.json({ modules: [{ id: 1, title: 'M1' }] });
+    if (pathname.endsWith('/activities')) return Response.json({ activities: [
+      { id: 51, type: 'material', title: 'mat', module_id: 1, uploads: [{ id: 21, name: 'handout.pdf' }] },
+      { id: 52, title: 'typeless', module_id: 1 },
+      { id: 53, type: 'quiz', title: 'quiz', module_id: 1 },
+      { id: 54, type: 'online_video', title: 'stream', module_id: 1, uploads: [{ id: 22, name: 'v.mp4' }] }
+    ] });
+    if (pathname === '/api/activities/52/upload_references') {
+      return Response.json({ references: [{ id: 81, upload_id: 23, name: 'notes.pdf' }] });
+    }
+    return new Response('', { status: 403 });
+  });
+  const { chapters, missing } = await app.loadCourse(course);
+  assert.equal(missing, 0);
+  assert.deepEqual(Array.from(chapters[0].activities, a => a.title), ['mat', 'typeless']);
+  assert.equal(chapters[0].activities[1].files[0].uploadId, 23);
+});
+
 test('ZIP names are safe and unique and the UTF-8 directory points to valid STORE entries', async () => {
   const app = batch();
   const used = new Set();
